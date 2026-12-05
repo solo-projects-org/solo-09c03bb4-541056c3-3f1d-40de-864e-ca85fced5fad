@@ -11,6 +11,7 @@ from flask import (
 )
 
 from .csvio import CSVImportError, TEMPLATE_CSV, template_bytes
+from .scenarios import SCENARIOS, resolve_scenario_kind, scenario_csv_path
 from .store import SAMPLE_CSV_PATH, SAMPLE_CSV_FALLBACK, EntryRejected, StateError, Store
 
 
@@ -59,8 +60,34 @@ def create_app(store: Optional[Store] = None) -> Flask:
 
     @app.post("/api/sample")
     def load_sample():
-        state = get_store().load_sample()
-        return ok({"state": state, "message": "已载入补查样例"})
+        body = request.get_json(silent=True) or {}
+        kind = body.get("kind") or body.get("gear") or body.get("scenario") or "classic"
+        if kind != "classic" and resolve_scenario_kind(kind) is None:
+            return fail(
+                f"未知样例档位：{kind!r}；可选 classic / north_south_bad / north_south_fixed",
+                status=400, code="unknown_scenario",
+            )
+        state = get_store().load_sample(kind if kind == "classic" else resolve_scenario_kind(kind))
+        label = "补查样例" if kind == "classic" else f"片区场景 {resolve_scenario_kind(kind)}"
+        return ok({"state": state, "message": f"已载入{label}"})
+
+    @app.get("/api/scenario.csv")
+    def download_scenario_csv():
+        gear = (request.args.get("gear") or request.args.get("kind") or "bad").strip()
+        key = resolve_scenario_kind(gear) or "north_south_bad"
+        if key not in SCENARIOS:
+            key = "north_south_bad"
+        path = scenario_csv_path(key)
+        if path.exists():
+            data = path.read_bytes()
+        else:
+            data = SCENARIOS[key].csv_text.encode("utf-8-sig")
+        return send_file(
+            io.BytesIO(data),
+            mimetype="text/csv; charset=utf-8",
+            as_attachment=True,
+            download_name=SCENARIOS[key].csv_filename,
+        )
 
     # ------------------------------------------------------------- CSV
     @app.get("/api/template.csv")

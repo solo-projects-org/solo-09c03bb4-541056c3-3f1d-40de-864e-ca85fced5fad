@@ -17,13 +17,13 @@
       .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
-  function toast(message, type) {
+  function toast(message, type, ttlMs) {
     const stack = $("#toast-stack");
     const el = document.createElement("div");
     el.className = "toast " + (type || "");
     el.textContent = message;
     stack.appendChild(el);
-    const ttl = type === "err" ? 11000 : 4200;
+    const ttl = ttlMs || (type === "err" ? 11000 : 4200);
     setTimeout(() => { el.style.opacity = "0"; el.style.transition = "opacity .3s"; setTimeout(() => el.remove(), 320); }, ttl);
   }
 
@@ -78,12 +78,21 @@
     renderHeader();
     renderBanner();
     renderRecords();
+    renderRegions();
     renderGroups();
     renderNewGroupPicker();
     renderCheckable();
     renderPlan();
     renderResults();
     renderEntries();
+  }
+
+  function badBranchSet() {
+    const set = new Set();
+    ((state && state.regions) || []).forEach((r) => {
+      if (r.status === "bad") (r.branches || []).forEach((b) => set.add(b));
+    });
+    return set;
   }
 
   function renderHeader() {
@@ -136,6 +145,53 @@
 
   function branchChips(names, cls) {
     return names.map((b) => `<span class="chip ${cls || "chip-group"}">${esc(b)}</span>`).join("");
+  }
+
+  function renderRegions() {
+    const area = $("#regions-area");
+    const regs = (state && state.regions) || [];
+    if (!regs.length) {
+      area.innerHTML = `<div class="empty-note">导入旧档后，这里按“旧小计共用分馆”自动划分片区并逐片核对能否配成非负整数册次。可点上方「载入北南片坏账样例」查看坏账隔离、回填退回与换档重划。</div>`;
+      return;
+    }
+    area.innerHTML = `<div class="region-grid">` + regs.map((r) => {
+      const bad = r.status === "bad";
+      const recItems = (r.records || []).map((rec) => `
+        <li>
+          <b>${esc(rec.label)}</b>
+          <span class="region-rec-vol">${Number(rec.volume).toLocaleString("zh-CN")}</span>
+          <span class="region-rec-members">${esc((rec.branches || []).join("、"))}</span>
+        </li>`).join("");
+      const pendingChips = (r.pending_branches || []).map((b) =>
+        `<span class="chip chip-pending">${esc(b)}</span>`).join("");
+      const branchChipsAll = (r.branches || []).map((b) =>
+        `<span class="chip ${bad ? "chip-pending" : "chip-ok"}">${esc(b)}</span>`).join("");
+      const affected = (r.affected_group_names || []);
+      return `
+      <article class="region-card ${bad ? "region-bad" : "region-ok"}" data-region="${esc(r.id)}">
+        <div class="region-head">
+          <div class="region-title">
+            <span class="region-name">${esc(r.name)}</span>
+            <span class="region-id">${esc(r.id)} · 片区${r.index}</span>
+          </div>
+          <span class="status-tag ${bad ? "status-bad" : "status-ok"}">${bad ? "坏账待核" : "底账配平"}</span>
+        </div>
+        <div class="region-meta">${r.record_count} 条旧小计 · ${r.branch_count} 个牵连分馆${affected.length ? ` · 涉及 ${affected.length} 个新年报组` : ""}</div>
+        <div class="region-branches">${branchChipsAll}</div>
+        <details class="region-records">
+          <summary>查看本片 ${r.record_count} 条旧小计</summary>
+          <ul class="region-rec-list">${recItems}</ul>
+        </details>
+        ${bad ? `
+          <div class="region-bad-box">
+            <div class="region-bad-reason">⚠️ ${esc(r.issue || "本片旧小计无法配成一套非负整数册次")}</div>
+            <div class="region-pending-label">待核分馆（${(r.pending_branches || []).length}）：</div>
+            <div class="plan-chips">${pendingChips}</div>
+            <div class="region-affect">涉及本组的年报组已暂停出数：<b>${esc(affected.join("、") || "无")}</b></div>
+          </div>` : `
+          <div class="region-ok-note">✓ 本片旧小计可配成同一套非负整数分馆册次，涉及的新组按原口径正常出数。</div>`}
+      </article>`;
+    }).join("") + `</div>`;
   }
 
   function pickerHtml(selectedSet, extraNames) {
@@ -199,15 +255,24 @@
       return;
     }
     const ticked = new Set(state.checkable);
+    const bad = badBranchSet();
     area.innerHTML = state.branches.map((b) => {
       const on = ticked.has(b);
       const entered = state.entries.some((e) => e.branch === b);
-      return `<label class="check-tile ${on ? "on" : ""}">
+      let sub = entered ? "已录册次" : (on ? "可查账" : "暂无原账");
+      if (bad.has(b)) sub = entered ? "坏账片·已录" : "坏账片待核";
+      return `<label class="check-tile ${on ? "on" : ""} ${bad.has(b) ? "tile-bad" : ""}">
         <input type="checkbox" ${on ? "checked" : ""} data-checkable="${esc(b)}">
         <span>${esc(b)}</span>
-        <span class="tile-sub">${entered ? "已录册次" : (on ? "可查账" : "暂无原账")}</span>
+        <span class="tile-sub ${bad.has(b) ? "tile-sub-bad" : ""}">${sub}</span>
       </label>`;
     }).join("");
+  }
+
+  function scopeNote(a) {
+    const parts = [`补查名单只覆盖 ${a.active_group_count || 0} 个未受坏账片影响的在算组`];
+    if (a.suspended_group_count) parts.push(`${a.suspended_group_count} 个涉及坏账片的组已暂停出数`);
+    return parts.join("，") + "；划片与隔离均按旧小计共用分馆自动划定。";
   }
 
   function renderPlan() {
@@ -221,29 +286,39 @@
     const pi = a.plan_ideal;
     let html = "";
 
-    if (pa.feasible && pa.size === 0) {
+    if ((a.active_group_count || 0) === 0) {
+      const bad = (a.bad_regions || []);
+      html += `<div class="plan-box plan-suspend">
+        <p class="plan-title">⛔ 全部新组都涉及坏账片区，暂不安排补查出数</p>
+        <p class="plan-desc">${esc(scopeNote(a))}。请先核对下列待核分馆的旧底账，或用“换档 · 载入修正新底账”重导；片区恢复配平后影响范围与补查名单会自动重划。</p>
+        ${bad.map((r) => `<div class="plan-bad-line"><b>「${esc(r.name)}」待核分馆：</b>
+          <span class="plan-chips">${(r.pending_branches || []).map((b) => `<span class="chip chip-pending">${esc(b)}</span>`).join("")}</span></div>`).join("")}
+      </div>`;
+    } else if (pa.feasible && pa.size === 0) {
       html += `<div class="plan-box plan-done">
-        <p class="plan-title">✅ 无需补查：全部新年报组现在就能算出小计</p>
-        <p class="plan-desc">现有旧小计与已收下的查回册次，已通过有理加减/倍数覆盖所有新组名单。</p>
+        <p class="plan-title">✅ 无需补查：${a.active_group_count} 个在算组现在就能算出小计</p>
+        <p class="plan-desc">现有旧小计与已收下的查回册次，已通过有理加减/倍数覆盖所有在算组。${a.suspended_group_count ? `另有 ${a.suspended_group_count} 个涉及坏账片的组暂停出数，见上方片区卡片。` : ""}</p>
       </div>`;
     } else if (pa.feasible) {
       html += `<div class="plan-box plan-go">
         <p class="plan-title">🎯 需要补查的最少分馆名单（${pa.size} 个，均来自你勾选的“能查账”馆）</p>
-        <p class="plan-desc">按子集基数从 0 到 ${state.checkable.length} 枚举并做有理秩判定，这是使全部 ${a.total_group_count} 个新组都可计算的最小集合；查回这些馆的册次并录入后，各组小计即可算出。</p>
+        <p class="plan-desc">${esc(scopeNote(a))}。按子集基数从 0 到候选数枚举并做有理秩判定，这是使 ${a.active_group_count} 个在算组都可计算的最小集合；查回这些馆的册次并录入后，各组小计即可算出。</p>
         <div class="plan-chips">${pa.branches.map((b) => `<span class="chip chip-plan">${esc(b)}</span>`).join("")}</div>
-        <p class="plan-meta">尚缺依据的组：${a.unsupported_groups.map((g) => esc(g.name)).join("、") || "无"}</p>
+        <p class="plan-meta">尚缺依据的在算组：${a.unsupported_groups.map((g) => esc(g.name)).join("、") || "无"}</p>
+        ${a.suspended_group_count ? `<p class="plan-meta plan-suspend-meta">已暂停、不在本次补查覆盖内：${(a.suspended_groups || []).map((g) => esc(g.name)).join("、")}</p>` : ""}
       </div>`;
     } else {
       html += `<div class="plan-box plan-block">
-        <p class="plan-title">⛔ 按当前勾选，无法凑齐最少补查方案</p>
-        <p class="plan-desc">即使把已勾选的 ${state.checkable.length} 个馆全部查回，仍有新组不能由旧小计+馆册次算出。请补充勾选下列理想方案中尚未标记可查账的馆。</p>
+        <p class="plan-title">⛔ 按当前勾选，无法凑齐覆盖在算组的最少补查方案</p>
+        <p class="plan-desc">即使把已勾选的 ${state.checkable.length} 个馆全部查回，仍有在算组不能由旧小计+馆册次算出。请补充勾选下列理想方案中尚未标记可查账的馆（坏账片待核馆不参与在算组覆盖）。</p>
         <div class="plan-chips">${(pi ? pi.branches : []).map((b) => `<span class="chip chip-missing">${esc(b)}</span>`).join("")}</div>
         ${a.missing_checkable.length ? `<p class="plan-meta">其中未勾选、需要开放查账的馆：<b>${a.missing_checkable.map(esc).join("、")}</b></p>` : ""}
       </div>`;
     }
 
-    if (pi && (!pa.feasible || JSON.stringify(pi.branches) !== JSON.stringify(pa.branches))) {
-      html += `<div class="plan-ideal">对照 · 不限勾选范围的理论最少方案（${pi.size} 馆）：
+    if (pi && (!pa.feasible || (pa.size || 0) !== (pi.size || 0)
+        || JSON.stringify(pi.branches) !== JSON.stringify(pa.branches))) {
+      html += `<div class="plan-ideal">对照 · 不限勾选范围的理论最少方案（${pi.size} 馆，仅覆盖在算组）：
         ${pi.branches.map((b) => `<span class="chip">${esc(b)}</span>`).join("")}</div>`;
     }
     area.innerHTML = html;
@@ -252,19 +327,39 @@
   function renderResults() {
     const summary = $("#result-summary");
     const a = state.analysis;
-    const pct = a.total_group_count ? Math.round((a.computable_count / a.total_group_count) * 100) : 0;
+    const activeTotal = a.active_group_count || a.total_group_count || 0;
+    const pct = activeTotal ? Math.round((a.computable_count / activeTotal) * 100) : 0;
+    const suspendBadge = a.suspended_group_count
+      ? `<span class="summary-suspend">⏸ ${a.suspended_group_count} 组因坏账片暂停出数</span>`
+      : "";
     summary.innerHTML = `
-      <div><span class="big-num">${a.computable_count}</span><span class="sum-label"> / ${a.total_group_count} 组已能算出小计</span></div>
+      <div><span class="big-num">${a.computable_count}</span><span class="sum-label"> / ${activeTotal} 个在算组已出小计${a.suspended_group_count ? `（另有 ${a.suspended_group_count} 组暂停）` : ""}</span></div>
       <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
-      <div class="sum-label">${pct}%</div>`;
+      <div class="sum-label">${pct}%</div>${suspendBadge}`;
 
     const area = $("#group-results");
     if (!state.groups.length) {
-      area.innerHTML = `<div class="empty-note" style="grid-column:1/-1">分组名单填写后，这里逐组显示小计与加减/有理倍数推导式；算不齐的组会明确标出“缺依据”。</div>`;
+      area.innerHTML = `<div class="empty-note" style="grid-column:1/-1">分组名单填写后，这里逐组显示小计与加减/有理倍数推导式；算不齐的组会明确标出“缺依据”，涉及坏账片区的组显示“暂停出数”。</div>`;
       return;
     }
     area.innerHTML = state.groups.map((g) => {
       const roster = `<div class="result-roster">${g.branches.map((b) => `<span class="chip chip-group">${esc(b)}</span>`).join("")}</div>`;
+      if (g.status === "suspended") {
+        const reasonHtml = (g.suspend_reasons || []).map((r) => `
+          <div class="suspend-reason-line">
+            <b>「${esc(r.region_name)}」片区底账配不平：</b>${esc(r.issue || "无法配成非负整数册次")}
+            <div class="suspend-pending">待核分馆：${(r.pending_branches || []).map((b) => `<span class="chip chip-pending">${esc(b)}</span>`).join("")}</div>
+          </div>`).join("");
+        return `<article class="result-card suspended">
+          <div class="result-top">
+            <div class="result-name">${esc(g.name)}</div>
+            <span class="status-tag status-suspended">暂停出数</span>
+          </div>
+          ${roster}
+          <div class="suspend-box">${reasonHtml}</div>
+          <p class="lack-reason">该组名单牵涉无法配平的旧小片区，按片区隔离规则暂不计算小计；待该片底账核实修正或换档重导后自动恢复。</p>
+        </article>`;
+      }
       if (g.computable && g.value !== null) {
         return `<article class="result-card ready">
           <div class="result-top">
@@ -303,10 +398,20 @@
     }
     const entryMap = {};
     state.entries.forEach((e) => { entryMap[e.branch] = e.value; });
+    const bad = badBranchSet();
     const rows = ticked.map((b) => {
       const has = Object.prototype.hasOwnProperty.call(entryMap, b);
-      return `<tr class="${has ? "accepted-row" : ""}">
-        <td style="white-space:nowrap"><b>${esc(b)}</b></td>
+      const isBad = bad.has(b);
+      let stateCell;
+      if (has) {
+        stateCell = `<td class="entry-state accepted">✓ 已收下：${entryMap[b].toLocaleString("zh-CN")} 册次</td>`;
+      } else if (isBad) {
+        stateCell = `<td class="entry-state entry-bad-hint">⚠ 坏账片待核馆：本片旧账未配平，录入将被退回（不影响其他片已录数据）</td>`;
+      } else {
+        stateCell = `<td class="entry-state not-tick">待查回</td>`;
+      }
+      return `<tr class="${has ? "accepted-row" : ""} ${isBad ? "bad-region-row" : ""}">
+        <td style="white-space:nowrap"><b>${esc(b)}</b>${isBad ? ` <span class="chip chip-pending" style="font-size:11px;padding:1px 8px">坏账片</span>` : ""}</td>
         <td><input class="entry-input" type="number" min="0" step="1" inputmode="numeric"
           data-entry-input="${esc(b)}" value="${has ? entryMap[b] : ""}" placeholder="非负整数"></td>
         <td>
@@ -314,7 +419,7 @@
             ${has ? "校验并更新" : "录入并校验"}</button>
           ${has ? `<button class="btn btn-danger btn-sm" data-action="remove-entry" data-branch="${esc(b)}" type="button">撤销</button>` : ""}
         </td>
-        <td class="entry-state ${has ? "accepted" : "not-tick"}">${has ? "✓ 已收下：" + entryMap[b].toLocaleString("zh-CN") + " 册次" : "待查回"}</td>
+        ${stateCell}
       </tr>`;
     }).join("");
     area.innerHTML = `<div class="entries-table-wrap"><table class="entries">
@@ -491,11 +596,29 @@
 
   $("#btn-sample").addEventListener("click", async () => {
     try {
-      const payload = await api("/api/sample", { method: "POST" });
+      const payload = await api("/api/sample", { method: "POST", body: {} });
       applyState(payload);
       newGroupSelected.clear(); newGroupExtra.length = 0;
       toast("补查样例已载入：可先试录冲突数 开发区馆=999（会被退回），再按名单录入 320/180/240", "ok");
     } catch (e) { toast(e.message, "err"); }
+  });
+
+  async function loadRegionScenario(kind, okMsg) {
+    try {
+      const payload = await api("/api/sample", { method: "POST", body: { kind } });
+      applyState(payload);
+      newGroupSelected.clear(); newGroupExtra.length = 0;
+      toast(okMsg, "ok", 6000);
+    } catch (e) { toast(e.message, "err"); }
+  }
+
+  $("#btn-region-bad").addEventListener("click", () => {
+    loadRegionScenario("north_south_bad",
+      "北南片坏账样例已载入：北片坏账隔离、南片照常出数；可试录北片馆观察 409 退回且南片录入保留");
+  });
+  $("#btn-region-shift").addEventListener("click", () => {
+    loadRegionScenario("north_south_fixed",
+      "已换档载入修正新底账：北片配平，影响范围已重划，11 组全部纳入覆盖");
   });
 
   $("#btn-import-paste").addEventListener("click", async () => {

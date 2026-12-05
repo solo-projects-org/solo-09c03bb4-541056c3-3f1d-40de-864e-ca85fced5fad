@@ -67,6 +67,21 @@
     <div id="records-area" class="records-area"></div>
   </section>
 
+  <!-- 片区划分与坏账隔离 -->
+  <section class="card" id="card-regions">
+    <div class="card-head">
+      <h2><span class="step-no step-no-region">片</span> 片区划分与坏账隔离</h2>
+      <div class="card-actions">
+        <button class="btn btn-secondary btn-sm" id="btn-region-bad" type="button">载入北南片坏账样例</button>
+        <button class="btn btn-primary btn-sm" id="btn-region-shift" type="button">换档 · 载入修正新底账</button>
+        <a class="btn btn-link btn-sm" href="/api/scenario.csv?gear=bad" download>坏账底账 CSV</a>
+        <a class="btn btn-link btn-sm" href="/api/scenario.csv?gear=fixed" download>换档新底账 CSV</a>
+      </div>
+    </div>
+    <p class="hint">片区<b>只按旧小计里的共用分馆</b>划分：两条旧小计共用任意一个分馆即同片，重叠名单沿记录传递牵连（并查集连通分量）；新年报组可以跨片，但划片始终以旧小计划。某片旧账配不出一套非负整数册次时，该片标为<b>坏账待核</b>并点名全部待核分馆，涉及该片的组<b>暂停出数</b>；其余组照原有理组合口径计算，补查名单只覆盖这些在算组且所查馆总数最少。导入新底账或“换档”后，影响范围按新底账自动重划。</p>
+    <div id="regions-area" class="regions-area"></div>
+  </section>
+
   <!-- 第 2 步：分组 -->
   <section class="card" id="card-groups">
     <div class="card-head">
@@ -119,7 +134,7 @@
     <div class="card-head">
       <h2><span class="step-no">5</span> 录入查回的分馆册次</h2>
     </div>
-    <p class="hint">录入会立即用「旧小计 + 全部已录册次」做同一套非负整数校验；若无法同时成立，<b>本次录入将被退回</b>，原数据不变。收下后自动更新补查名单与可算小计。</p>
+    <p class="hint">录入会立即按<b>本馆所属片区的旧小计＋本片其他馆已收下的册次</b>做同一套非负整数校验（跨片数据互不干扰，坏账片不再连累其他片区）；若无法同时成立，<b>本次录入将被退回（409），已有录入全部保留</b>。收下后自动更新补查名单与可算小计。坏账片的待核馆也可试录，用于观察退回。</p>
     <div id="entries-area" class="entries-area"></div>
   </section>
 
@@ -132,6 +147,7 @@
         <p>新年报组 g 的小计为 <code>q_g·x</code>（q_g 为 0/1 向量）。当且仅当 <code>q_g</code> 落在已有等式系数行的<b>有理线性张成空间</b>时，该组可仅靠旧小计与已录馆册次，用加减或有理数倍数唯一算出；页面会给出系数式，例如 <code>OLD-01 − OLD-02 + (1/2)×查回·某馆</code>。</p>
         <p>补查最少名单：在勾选“能查账”且尚未录入的分馆中，按子集基数从小到大枚举（≤14 馆，最多 2¹⁴），用零空间签名 + 有理秩判定找到使全部新组可算的最小子集；同时给出不限勾选的理想方案作对照。</p>
         <p>录入一致性：先做有理数高斯消元判定相容，再用带传播与分支枚举的精确约束求解判定是否存在 <code>x ∈ ℤ≥0ⁿ</code> 满足全部等式（含“三角形半值”这类有理相容但无整数解的情形）。任一不满足即退回本次录入。</p>
+        <p><b>片区隔离：</b>先在“旧小计记录—分馆”二部图上按共用分馆求连通分量得到片区（可传递牵连），逐片独立做非负整数可行性核对；坏账片列出待核分馆，触及该片的新组标记“暂停出数”，且不进入补查覆盖范围。在算组的有理组合与最少补查枚举只取其所涉好片区的等式与候选馆，因此单片旧账对不上不会再导致南片等其他片区“算不出小计”或回填被误退。替换/换档旧底账后，片区与影响范围全部重算。</p>
       </div>
     </details>
   </section>
